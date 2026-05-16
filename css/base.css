@@ -1,6 +1,8 @@
 /* ============================================
-   B-SIDE - Base Styles (Reset e Globali)
+   RADIO PLAYER - Base Styles (Reset e Globali)
    ============================================ */
+
+[hidden] { display: none !important; }
 
 * {
   margin: 0;
