@@ -1,0 +1,23 @@
+{
+  "name": "Radio Player",
+  "short_name": "Radio Player",
+  "description": "Player podcast per B-SIDE, VIBE ed EXTRA di Radio Capital",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1a1a1a",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ls -la /Users/marco/claude_code/radio-player/ 2>/dev/null && echo \"---\" && ls /Users/marco/claude_code/ 2>/dev/null)",
+      "WebFetch(domain:www.capital.it)",
+      "Bash(gh auth *)",
+      "Bash(git init *)",
+      "Bash(git add *)",
+      "Bash(git -c commit.gpgsign=false commit -q -m ' *)"
+    ]
+  }
+}

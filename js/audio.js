@@ -1,0 +1,314 @@
+// ============================================
+// RADIO PLAYER - Audio (Eventi e Controlli Playback)
+// ============================================
+
+import { Engine, isPlaying, setIsPlaying } from './engine.js';
+import { formatTime, formatDate, buildUrl, maxUiDate } from './utils.js';
+import { savePositionToStorage, loadPositionFromStorage, removePositionFromStorage } from './storage.js';
+import { clearRecoveryTimers, scheduleRecovery, recoverySuccess, executeRecovery } from './network.js';
+import { elements, updatePlayIcon, updateBufferHealth, getProgressDragging, updateNav, updateActiveSegment } from './ui.js';
+import { updateFav } from './favorites.js';
+import { updateMediaSession, updatePositionState } from './mediasession.js';
+import { showToast } from './toast.js';
+
+export function initPositionTracking() {
+  Engine.position.saveInterval = setInterval(function() {
+    if (isPlaying && Engine.audio.currentTime > 0 && Engine.currentProgram) {
+      Engine.position.current = Engine.audio.currentTime;
+
+      if (Math.abs(Engine.audio.currentTime - Engine.position.lastSaved) > 5) {
+        savePositionToStorage(Engine.currentProgram.id, elements.datePicker.value);
+      }
+    }
+  }, 1000);
+}
+
+export function initLifecycleManagement() {
+  document.addEventListener('visibilitychange', function() {
+    Engine.lifecycle.isVisible = !document.hidden;
+
+    if (document.hidden) {
+      if (isPlaying) {
+        Engine.position.current = Engine.audio.currentTime;
+      }
+      if (Engine.currentProgram) {
+        savePositionToStorage(Engine.currentProgram.id, elements.datePicker.value);
+      }
+    } else {
+      Engine.lifecycle.lastActiveTime = Date.now();
+
+      if (Engine.intent.shouldBePlaying && !isPlaying) {
+        setTimeout(function() {
+          if (Engine.intent.shouldBePlaying && !isPlaying) {
+            executeRecovery();
+          }
+        }, 300);
+      }
+    }
+  });
+}
+
+export function initAudioEvents() {
+  const audio = Engine.audio;
+
+  audio.addEventListener('loadedmetadata', function() {
+    elements.remainingTime.textContent = '-' + formatTime(audio.duration);
+    updatePositionState();
+  });
+
+  audio.addEventListener('canplay', function() {
+    if (Engine.intent.shouldBePlaying && audio.paused) {
+      if (Engine.position.current > 0 && audio.duration && Engine.position.current < audio.duration - 1) {
+        audio.currentTime = Engine.position.current;
+      }
+      audio.play().catch(function() {});
+    }
+  });
+
+  audio.addEventListener('playing', function() {
+    setIsPlaying(true);
+    updatePlayIcon(true);
+    recoverySuccess();
+    Engine.intent.pausedByUser = false;
+    Engine.intent.pausedBySystem = false;
+    updatePositionState();
+  });
+
+  audio.addEventListener('pause', function() {
+    setIsPlaying(false);
+    updatePlayIcon(false);
+  });
+
+  audio.addEventListener('timeupdate', function() {
+    if (getProgressDragging()) return;
+
+    if (!audio.paused && audio.currentTime > 0) {
+      Engine.position.current = audio.currentTime;
+    }
+
+    updateBufferHealth();
+
+    const pct = (audio.currentTime / audio.duration) * 100 || 0;
+    elements.progressFill.style.width = pct + '%';
+    elements.currentTime.textContent = formatTime(audio.currentTime);
+    elements.remainingTime.textContent = '-' + formatTime(audio.duration - audio.currentTime);
+    updateActiveSegment(audio.currentTime, audio.duration);
+  });
+
+  audio.addEventListener('stalled', function() {
+    if (!Engine.intent.shouldBePlaying) return;
+
+    setTimeout(function() {
+      if (Engine.intent.shouldBePlaying && (audio.paused || audio.readyState < 3)) {
+        scheduleRecovery();
+      }
+    }, 4000);
+  });
+
+  audio.addEventListener('waiting', function() {
+    if (!Engine.intent.shouldBePlaying) return;
+
+    setTimeout(function() {
+      if (Engine.intent.shouldBePlaying && (audio.paused || audio.readyState < 3)) {
+        scheduleRecovery();
+      }
+    }, 6000);
+  });
+
+  audio.addEventListener('error', function() {
+    const err = audio.error;
+
+    if (Engine.position.current > 0 && Engine.currentProgram) {
+      savePositionToStorage(Engine.currentProgram.id, elements.datePicker.value);
+    }
+
+    setIsPlaying(false);
+    updatePlayIcon(false);
+
+    if (!Engine.intent.shouldBePlaying) return;
+
+    if (err && err.code === 4 && !Engine.recovery.isActive && navigator.onLine) {
+      Engine.intent.shouldBePlaying = false;
+      clearRecoveryTimers();
+      showToast('Puntata non disponibile', 'error', 4000);
+      return;
+    }
+
+    scheduleRecovery();
+  });
+
+  audio.addEventListener('ended', function() {
+    setIsPlaying(false);
+    updatePlayIcon(false);
+    Engine.intent.shouldBePlaying = false;
+    Engine.position.current = 0;
+    clearRecoveryTimers();
+    if (Engine.currentProgram) {
+      removePositionFromStorage(Engine.currentProgram.id, elements.datePicker.value);
+    }
+  });
+}
+
+export function updatePlayer() {
+  const program = Engine.currentProgram;
+  if (!program) return;
+
+  const max = maxUiDate(program);
+  if (!elements.datePicker.value || elements.datePicker.value > max) {
+    elements.datePicker.value = max;
+  }
+  elements.datePicker.max = max;
+
+  const d = elements.datePicker.value;
+  const url = buildUrl(program, d);
+
+  clearRecoveryTimers();
+
+  Engine.currentUrl = url;
+  Engine.position.current = loadPositionFromStorage(program.id, d);
+  Engine.position.lastSaved = Engine.position.current;
+  Engine.recovery.attempt = 0;
+  Engine.recovery.isActive = false;
+  Engine.intent.shouldBePlaying = false;
+
+  Engine.audio.src = url;
+
+  elements.episodeDate.textContent = formatDate(d);
+  elements.dateDisplay.textContent = formatDate(d);
+
+  setIsPlaying(false);
+  updatePlayIcon(false);
+
+  elements.progressFill.style.width = '0%';
+  elements.bufferBar.style.width = '0%';
+  elements.currentTime.textContent = formatTime(Engine.position.current);
+  elements.remainingTime.textContent = '-0:00';
+}
+
+export function initPlayerControls() {
+  elements.datePickerBtn.addEventListener('click', function() {
+    elements.datePicker.showPicker();
+  });
+
+  elements.datePicker.addEventListener('change', function() {
+    updatePlayer();
+    updateNav();
+    updateFav();
+    updateMediaSession();
+  });
+
+  elements.playBtn.addEventListener('click', handlePlayPause);
+
+  elements.skipBack.addEventListener('click', function() {
+    const t = Math.max(0, Engine.audio.currentTime - 30);
+    Engine.position.current = t;
+    Engine.audio.currentTime = t;
+  });
+
+  elements.skipForward.addEventListener('click', function() {
+    const t = Engine.audio.currentTime + 30;
+    Engine.position.current = t;
+    Engine.audio.currentTime = t;
+  });
+
+  elements.prevDay.addEventListener('click', function() { changeDay(-1); });
+  elements.nextDay.addEventListener('click', function() { changeDay(1); });
+  elements.prevDayNav.addEventListener('click', function() { changeDay(-1); });
+  elements.nextDayNav.addEventListener('click', function() { changeDay(1); });
+}
+
+function handlePlayPause() {
+  if (!Engine.currentProgram) return;
+
+  if (isPlaying) {
+    Engine.intent.shouldBePlaying = false;
+    Engine.intent.pausedByUser = true;
+    Engine.recovery.isActive = false;
+    Engine.position.current = Engine.audio.currentTime;
+    clearRecoveryTimers();
+    Engine.audio.pause();
+    savePositionToStorage(Engine.currentProgram.id, elements.datePicker.value);
+  } else {
+    Engine.intent.shouldBePlaying = true;
+    Engine.intent.pausedByUser = false;
+    Engine.intent.pausedBySystem = false;
+    Engine.recovery.isActive = false;
+    Engine.recovery.attempt = 0;
+    clearRecoveryTimers();
+
+    const targetTime = Engine.position.current;
+
+    if (!Engine.audio.src || Engine.audio.error || Engine.audio.readyState === 0) {
+      const url = buildUrl(Engine.currentProgram, elements.datePicker.value);
+      Engine.currentUrl = url;
+      Engine.audio.src = url;
+
+      function onReady() {
+        Engine.audio.removeEventListener('canplay', onReady);
+        Engine.audio.removeEventListener('error', onLoadErr);
+
+        if (targetTime > 0 && Engine.audio.duration && targetTime < Engine.audio.duration - 1) {
+          Engine.audio.currentTime = targetTime;
+        }
+
+        Engine.audio.play().catch(function() {
+          Engine.intent.shouldBePlaying = false;
+        });
+      }
+
+      function onLoadErr() {
+        Engine.audio.removeEventListener('canplay', onReady);
+        Engine.audio.removeEventListener('error', onLoadErr);
+        Engine.intent.shouldBePlaying = false;
+        setIsPlaying(false);
+        updatePlayIcon(false);
+      }
+
+      Engine.audio.addEventListener('canplay', onReady);
+      Engine.audio.addEventListener('error', onLoadErr);
+      Engine.audio.load();
+    } else {
+      if (targetTime > 0 && Engine.audio.duration && targetTime < Engine.audio.duration - 1) {
+        Engine.audio.currentTime = targetTime;
+      }
+
+      Engine.audio.play().catch(function(e) {
+        if (e.name === 'NotAllowedError') {
+          Engine.intent.shouldBePlaying = false;
+        } else {
+          const url = buildUrl(Engine.currentProgram, elements.datePicker.value);
+          Engine.currentUrl = url;
+          Engine.audio.src = url + '?_t=' + Date.now();
+
+          Engine.audio.addEventListener('canplay', function onR() {
+            Engine.audio.removeEventListener('canplay', onR);
+            if (targetTime > 0 && Engine.audio.duration) {
+              Engine.audio.currentTime = targetTime;
+            }
+            Engine.audio.play();
+          });
+
+          Engine.audio.load();
+        }
+      });
+    }
+  }
+}
+
+export function changeDay(delta) {
+  if (!Engine.currentProgram) return;
+  const d = new Date(elements.datePicker.value);
+  d.setDate(d.getDate() + delta);
+  const yyyy = d.getFullYear();
+  const mm = (d.getMonth() + 1 < 10 ? '0' : '') + (d.getMonth() + 1);
+  const dd = (d.getDate() < 10 ? '0' : '') + d.getDate();
+  const str = yyyy + '-' + mm + '-' + dd;
+
+  if (str <= elements.datePicker.max) {
+    elements.datePicker.value = str;
+    updatePlayer();
+    updateNav();
+    updateFav();
+    updateMediaSession();
+  }
+}
